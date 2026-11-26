@@ -339,7 +339,8 @@ def load_file(
             The name of the file which contains the tensors
         device (`Union[str, int]`, *optional*, defaults to `cpu`):
             The device where the tensors need to be located after load.
-            available options are all regular torch device locations.
+            For a registered PrivateUse1 backend, use its PyTorch name or an indexed
+            name such as `"openreg:0"`. Load the backend before opening the file.
         backend (`str`, *optional*, defaults to `"mmap"`):
             Storage backend used to serve tensor bytes. `"mmap"` (default)
             and `"pread"` uses `pread(2)` to read tensor bytes.

@@ -500,6 +500,7 @@ enum Device {
     Mlu(usize),
     Musa(usize),
     Hpu(usize),
+    PrivateUse1(String),
     /// User didn't specify accelerator, torch
     /// is responsible for choosing.
     Anonymous(usize),
@@ -517,6 +518,7 @@ impl fmt::Display for Device {
             Device::Xla(index) => write!(f, "xla:{index}"),
             Device::Mlu(index) => write!(f, "mlu:{index}"),
             Device::Hpu(index) => write!(f, "hpu:{index}"),
+            Device::PrivateUse1(ref name) => f.write_str(name),
             Device::Anonymous(index) => write!(f, "{index}"),
         }
     }
@@ -532,6 +534,25 @@ fn parse_device(name: &str) -> PyResult<usize> {
             "device {name} is invalid"
         )))
     }
+}
+
+// Registered device modules live on torch; parsing unrelated frameworks must not import it.
+fn is_registered_torch_device(py: Python<'_>, name: &str) -> PyResult<bool> {
+    let modules = PyModule::import(py, intern!(py, "sys"))?.getattr(intern!(py, "modules"))?;
+    let modules = modules.cast::<PyDict>()?;
+    let (Some(torch), Some(core)) = (modules.get_item("torch")?, modules.get_item("torch._C")?)
+    else {
+        return Ok(false);
+    };
+    if !core.hasattr("_get_privateuse1_backend_name")? {
+        return Ok(false);
+    }
+    let backend: String = core
+        .call_method0("_get_privateuse1_backend_name")?
+        .extract()?;
+    Ok(name.split(':').next() == Some(backend.as_str())
+        && torch.hasattr(backend.as_str())?
+        && torch.call_method1("device", (name,)).is_ok())
 }
 
 impl<'a, 'py> FromPyObject<'a, 'py> for Device {
@@ -562,6 +583,9 @@ impl<'a, 'py> FromPyObject<'a, 'py> for Device {
                 name if name.starts_with("xla:") => parse_device(name).map(Device::Xla),
                 name if name.starts_with("mlu:") => parse_device(name).map(Device::Mlu),
                 name if name.starts_with("hpu:") => parse_device(name).map(Device::Hpu),
+                name if is_registered_torch_device(ob.py(), name)? => {
+                    Ok(Device::PrivateUse1(name.to_owned()))
+                }
                 name => Err(SafetensorError::new_err(format!(
                     "device {name} is invalid"
                 ))),
@@ -592,6 +616,7 @@ impl<'py> IntoPyObject<'py> for Device {
             Device::Xla(n) => format!("xla:{n}").into_pyobject(py).map(|x| x.into_any()),
             Device::Mlu(n) => format!("mlu:{n}").into_pyobject(py).map(|x| x.into_any()),
             Device::Hpu(n) => format!("hpu:{n}").into_pyobject(py).map(|x| x.into_any()),
+            Device::PrivateUse1(name) => name.into_pyobject(py).map(|x| x.into_any()),
             Device::Anonymous(n) => n.into_pyobject(py).map(|x| x.into_any()),
         }
     }
@@ -1163,12 +1188,17 @@ impl Open {
         device: Option<Device>,
         backend: Backend,
     ) -> PyResult<Self> {
+        let device = device.unwrap_or(Device::Cpu);
+        if matches!(&device, Device::PrivateUse1(_)) && framework != Framework::Pytorch {
+            return Err(SafetensorError::new_err(format!(
+                "device {device} is invalid"
+            )));
+        }
         // opening the file and reading its header wait on the filesystem, for long on a
         // network mount: other Python threads run meanwhile
         let file = Python::attach(|py| py.detach(|| File::open(&filename)))
             .map_err(|e| os_error(&e, &filename))?;
         let file = Arc::new(file);
-        let device = device.unwrap_or(Device::Cpu);
         if device != Device::Cpu
             && framework != Framework::Pytorch
             && framework != Framework::Paddle

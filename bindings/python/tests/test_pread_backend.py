@@ -131,6 +131,26 @@ class PreadBackendTests(unittest.TestCase):
         sd = load_file_pt(self.path, backend="pread")
         self._assert_state_dict_equal(sd)
 
+    @unittest.skipUnless(
+        hasattr(torch, "openreg"), "requires the PyTorch OpenReg backend"
+    )
+    def test_openreg_checkpoint_round_trip(self):
+        expected = SOURCE_TENSORS["fp32_2d"]
+        for backend in ("mmap", "pread"):
+            with self.subTest(backend=backend):
+                with safe_open(
+                    self.path, framework="pt", device="openreg:0", backend=backend
+                ) as f:
+                    full = f.get_tensor("fp32_2d")
+                    rows = f.get_slice("fp32_2d")[1:3]
+                for actual, reference in ((full, expected), (rows, expected[1:3])):
+                    if actual.device != torch.device("openreg:0") or not torch.equal(
+                        actual.cpu(), reference
+                    ):
+                        self.fail(
+                            "checkpoint data or destination changed during loading"
+                        )
+
     def test_default_backend_unchanged(self):
         # mmap and pread must produce identical bytes.
         with safe_open(self.path, framework="pt", device="cpu") as f:
